@@ -1,0 +1,10 @@
+{
+  "name": "censo-urbano-arboles",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Censo urbano de árboles: foto, GPS fresco del dispositivo y reporte al mapa.",
+  "scripts": {
+    "test": "node --test tests/"
+  }
+}

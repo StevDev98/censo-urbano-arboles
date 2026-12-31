@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1"
+    />
+    <meta name="theme-color" content="#123d22" />
+    <meta
+      name="description"
+      content="Censo urbano de árboles de Paraguay: una foto, ubicación y registro ciudadano."
+    />
+    <title>Censo Urbano de Árboles · Paraguay</title>
+    <script src="js/remove-badge.js"></script>
+    <link rel="stylesheet" href="vendor/maplibre-gl.css" />
+    <link rel="stylesheet" href="styles/app.css" />
+  </head>
+  <body>
+    <div id="app">
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-mark" id="brand-mark"></span>
+          <div class="brand-text">
+            <h1>Censo Urbano</h1>
+            <p>Árboles · Paraguay</p>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <button id="btn-sync" class="icon-btn" type="button" aria-label="Sincronizar ahora"></button>
+          <button id="btn-settings" class="icon-btn" type="button" aria-label="Ajustes" hidden></button>
+        </div>
+      </header>
+
+      <div class="statusbar" id="statusbar" role="status" aria-live="polite">
+        <span class="chip" id="chip-gps"></span>
+        <span class="chip" id="chip-net"></span>
+        <span class="chip" id="chip-queue"></span>
+      </div>
+
+      <main class="views">
+        <section id="view-map" class="view is-active" aria-label="Mapa de reportes">
+          <div id="map" class="map"></div>
+
+          <div class="map-attrib">
+            ©
+            <a href="https://openfreemap.org" target="_blank" rel="noreferrer noopener">OpenFreeMap</a>
+            ·
+            <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer noopener">OpenStreetMap</a>
+          </div>
+
+          <div class="map-count" id="map-count">
+            <span class="map-count-icon" id="map-count-icon"></span>
+            <span id="map-count-text">0 árboles en el mapa</span>
+          </div>
+
+          <div id="map-hint" class="map-hint" hidden>
+            <span class="map-hint-text" id="map-hint-text"></span>
+            <button id="map-hint-action" class="mini-btn" type="button" hidden></button>
+          </div>
+
+          <div class="map-fabs">
+            <button id="btn-locate" class="icon-btn fab" type="button" aria-label="Centrar en mi ubicación"></button>
+            <button id="btn-fit" class="icon-btn fab" type="button" aria-label="Ver todos los reportes"></button>
+          </div>
+
+          <article id="sheet" class="sheet" hidden>
+            <div class="sheet-body" id="sheet-body"></div>
+          </article>
+
+          <div id="location-adjust" class="location-adjust" hidden>
+            <div class="location-crosshair" aria-hidden="true"></div>
+            <div class="location-adjust-card">
+              <strong>Ajustá tu ubicación</strong>
+              <p>
+                Movés el mapa hasta que el centro quede justo sobre donde estás y tocás
+                «Usar esta ubicación».
+              </p>
+              <div class="location-adjust-actions">
+                <button id="btn-adjust-cancel" class="btn ghost" type="button">Cancelar</button>
+                <button id="btn-adjust-use" class="btn primary" type="button">Usar esta ubicación</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="map-empty" class="map-empty" hidden>
+            <span class="map-empty-icon" id="map-empty-icon"></span>
+            <p class="map-empty-title">Todavía no hay árboles en el mapa</p>
+            <p class="map-empty-text">
+              Abrí la cámara, apuntá a un árbol y dispará. La ubicación se toma del GPS del
+              teléfono en ese instante.
+            </p>
+            <button class="btn primary" type="button" data-goto="capture">Reportar el primero</button>
+          </div>
+        </section>
+
+        <section id="view-capture" class="view" aria-label="Capturar árbol">
+          <div class="capture">
+            <div class="camera-frame" id="camera-frame">
+              <video id="camera-video" playsinline muted autoplay></video>
+              <button
+                id="btn-close-capture"
+                class="camera-close icon-btn"
+                type="button"
+                aria-label="Volver al mapa"
+              ></button>
+              <div class="camera-overlay">
+                <div class="reticle" aria-hidden="true"></div>
+                <p class="camera-caption" id="camera-caption">Apuntá al árbol y dispará</p>
+              </div>
+              <div class="camera-off" id="camera-off" hidden>
+                <span class="camera-off-icon" id="camera-off-icon"></span>
+                <p id="camera-off-text">La cámara no está disponible.</p>
+              </div>
+            </div>
+
+            <div class="capture-panel">
+              <div class="gps-card" id="gps-card">
+                <span class="gps-light" id="gps-light" aria-hidden="true"></span>
+                <div class="gps-main">
+                  <span class="gps-title" id="gps-title">Buscando GPS…</span>
+                  <span class="gps-detail" id="gps-detail">Se necesita un fix de menos de 30 s y ±20 m.</span>
+                </div>
+                <span class="gps-accuracy" id="gps-accuracy"></span>
+              </div>
+
+              <div class="pending-banner" id="pending-banner" hidden>
+                <span class="pending-banner-icon" id="pending-banner-icon"></span>
+                <div class="pending-banner-text">
+                  <strong>Reporte en espera de GPS</strong>
+                  <span id="pending-banner-detail"></span>
+                </div>
+                <button id="btn-discard-pending" class="mini-btn" type="button">Descartar</button>
+              </div>
+
+              <div class="shutter-row">
+                <label class="btn ghost file-btn" for="native-camera-input">
+                  <span id="native-camera-icon"></span>
+                  <span>Cámara</span>
+                </label>
+                <input
+                  id="native-camera-input"
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  hidden
+                />
+
+                <button id="btn-shutter" class="shutter" type="button" aria-label="Tomar foto">
+                  <span class="shutter-ring" aria-hidden="true"></span>
+                </button>
+
+                <span class="shutter-spacer" aria-hidden="true"></span>
+              </div>
+
+              <p class="capture-legal">
+                La coordenada se toma del dispositivo al disparar. Si el GPS no responde, la
+                ubicación se marca como aproximada. No se leen metadatos EXIF.
+              </p>
+            </div>
+          </div>
+        </section>
+
+        <section id="view-reports" class="view" aria-label="Mis reportes">
+          <div class="reports">
+            <div class="reports-head">
+              <h2>Mis aportes</h2>
+              <p id="reports-summary">—</p>
+            </div>
+            <section class="stats-card" aria-label="Resumen de árboles registrados">
+              <div class="stats-hero">
+                <strong class="stats-number" id="stat-trees">0</strong>
+                <span class="stats-label">árboles registrados</span>
+              </div>
+              <div class="stats-grid">
+                <div class="stat">
+                  <strong id="stat-verified">0</strong>
+                  <span>con GPS preciso</span>
+                </div>
+                <div class="stat">
+                  <strong id="stat-approximate">0</strong>
+                  <span>aproximados</span>
+                </div>
+                <div class="stat">
+                  <strong id="stat-pending">0</strong>
+                  <span>esperando GPS</span>
+                </div>
+                <div class="stat">
+                  <strong id="stat-duplicates">0</strong>
+                  <span>en revisión</span>
+                </div>
+              </div>
+            </section>
+            <ul id="reports-list" class="report-list"></ul>
+            <div id="reports-empty" class="empty-state" hidden>
+              <span class="empty-icon" id="reports-empty-icon"></span>
+              <p class="empty-title">Sin reportes todavía</p>
+              <p class="empty-text">Cada foto que dispares aparece acá con su estado de subida.</p>
+            </div>
+          </div>
+        </section>
+
+        <section id="view-settings" class="view" aria-label="Ajustes" hidden>
+          <div class="settings">
+            <h2>Ajustes</h2>
+
+            <div class="panel">
+              <h3>Backend Supabase</h3>
+              <p class="panel-help">
+                Pegá la URL del proyecto y la clave <code>anon</code> (Project Settings → API).
+                Se guardan solo en este dispositivo. Sin backend, los reportes viven en el mapa
+                local del teléfono.
+              </p>
+              <label class="field">
+                <span>Project URL</span>
+                <input id="input-url" type="url" inputmode="url" placeholder="https://xxxx.supabase.co" />
+              </label>
+              <label class="field">
+                <span>Anon key</span>
+                <textarea id="input-key" rows="3" spellcheck="false" placeholder="eyJhbGciOi..."></textarea>
+              </label>
+              <div class="panel-actions">
+                <button id="btn-save-config" class="btn primary" type="button">Guardar y probar</button>
+                <button id="btn-test-backend" class="btn ghost" type="button">Probar de nuevo</button>
+              </div>
+              <p id="config-status" class="config-status" role="status"></p>
+            </div>
+
+            <div class="panel">
+              <h3>Reglas activas</h3>
+              <ul class="rules">
+                <li>GPS real: se descartan fixes con más de <strong>30 s</strong> o peores que <strong>±20 m</strong>.</li>
+                <li>Sin GPS válido, el reporte espera en <code>pending_gps</code> hasta 2 minutos.</li>
+                <li>Si el navegador no entrega GPS, la ubicación se marca como aproximada y queda solo en este dispositivo.</li>
+                <li>Solo los reportes con GPS preciso se sincronizan con la base compartida.</li>
+                <li>Sin red, el reporte queda en el dispositivo y se sube al reconectar.</li>
+                <li>Reportes a menos de <strong>5 m</strong> de otro usuario quedan como posible duplicado.</li>
+              </ul>
+            </div>
+
+            <div class="panel">
+              <h3>Datos locales</h3>
+              <p class="panel-help" id="storage-info">—</p>
+              <div class="panel-actions">
+                <button id="btn-reload-map" class="btn ghost" type="button">Recargar mapa</button>
+                <button id="btn-clear" class="btn danger" type="button">Borrar reportes locales</button>
+              </div>
+            </div>
+
+            <div class="panel">
+              <h3>Diagnóstico</h3>
+              <pre id="diag" class="diag"></pre>
+            </div>
+
+            <p class="settings-foot">
+              Censo Urbano de Árboles · Paraguay · Basado en
+              <a href="https://github.com/mapilio/mobile-apps" rel="noreferrer noopener" target="_blank">mapilio/mobile-apps</a>
+              (Apache-2.0)
+            </p>
+          </div>
+        </section>
+      </main>
+
+      <nav class="tabbar" aria-label="Navegación principal">
+        <button class="tab is-active" type="button" data-view="map">
+          <span class="tab-icon" data-icon="map"></span>
+          <span class="tab-label">Mapa</span>
+        </button>
+        <button class="tab tab-action" type="button" data-view="capture">
+          <span class="tab-action-inner" data-icon="camera"></span>
+          <span class="tab-label">Reportar</span>
+        </button>
+        <button class="tab" type="button" data-view="reports">
+          <span class="tab-icon" data-icon="reports"></span>
+          <span class="tab-label">Reportes</span>
+          <span class="tab-badge" id="tab-badge" hidden></span>
+        </button>
+      </nav>
+
+      <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+    </div>
+
+    <script src="vendor/maplibre-gl.js"></script>
+    <script src="vendor/supabase.js"></script>
+    <script type="module" src="js/app.js"></script>
+  </body>
+</html>
