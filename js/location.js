@@ -1,35 +1,28 @@
-import { chooseBestFix, evaluateFix, normalizeFix } from './gps.js';
+import { normalizeFix } from './gps.js';
+import { rememberLocation } from './fallback-location.js';
 
-// Servicio de ubicación en tiempo real. Usa watchPosition con maximumAge: 0 para
-// no aceptar posiciones cacheadas del sistema; el timestamp de cada fix se
-// valida luego en gps.js contra el reloj del dispositivo. Se guardan las últimas
-// lecturas para conservar la mejor señal reciente si una lectura nueva es peor.
-
-const HISTORY_MS = 120000;
-const MAX_FIXES = 12;
+// Servicio de ubicación real del dispositivo. Usa exclusivamente watchPosition
+// con alta precisión y maximumAge: 0. No hay timeout propio ni ubicación
+// aproximada: si el sistema no responde, no hay fix. Se evalúa siempre la
+// lectura más reciente (las anteriores no se rescatan) y se detiene el
+// seguimiento al salir de la captura o de la consulta explícita.
 
 let watchId = null;
-let recentFixes = [];
-let fallbackFix = null;
+let latestFix = null;
 let lastError = null;
+let lastGeoError = null;
+let permission = 'unknown';
+let permissionQueried = false;
 const listeners = new Set();
 
-function pruneHistory(now) {
-  recentFixes = recentFixes
-    .filter((fix) => now - fix.timestamp <= HISTORY_MS)
-    .slice(-MAX_FIXES);
-}
-
-function currentFix(now = Date.now()) {
-  pruneHistory(now);
-  const gpsFix = chooseBestFix(recentFixes, now);
-  if (gpsFix && evaluateFix(gpsFix, now).ok) return gpsFix;
-  return fallbackFix || gpsFix;
-}
-
 function snapshot() {
-  const now = Date.now();
-  return { fix: currentFix(now), error: lastError, watching: watchId !== null };
+  return {
+    fix: latestFix,
+    error: lastError,
+    lastGeoError,
+    permission,
+    watching: watchId !== null,
+  };
 }
 
 function emit() {
@@ -44,22 +37,72 @@ function emit() {
 }
 
 function errorFor(code) {
+  const rawCode = Number.isFinite(code) ? code : null;
   switch (code) {
     case 1:
       return {
         code: 'permission',
-        message: 'Permiso de ubicación denegado. Actívalo en los ajustes del navegador.',
+        rawCode,
+        at: Date.now(),
+        message: 'Permiso de ubicación denegado.',
+        instruction:
+          'En el teléfono: Ajustes → [Safari o Chrome] → Ubicación → Permitir. En el sitio: tocá el candado junto a la URL → Ubicación → Permitir, y recargá la página.',
       };
     case 2:
       return {
         code: 'unavailable',
-        message: 'No se pudo obtener la ubicación del dispositivo (GPS apagado o sin señal).',
+        rawCode,
+        at: Date.now(),
+        message: 'La ubicación del teléfono está desactivada.',
+        instruction:
+          'Activá Servicios de ubicación en Ajustes del teléfono y permití ubicación precisa para Safari o Chrome. Después volvé a esta página y esperá la señal.',
       };
     case 3:
-      return { code: 'timeout', message: 'El GPS tardó demasiado en responder. Reintentando…' };
+      return {
+        code: 'timeout',
+        rawCode,
+        at: Date.now(),
+        message: 'La búsqueda de señal GPS no respondió todavía.',
+        instruction:
+          'Salí a un lugar despejado, lejos de edificios y de techos, y esperá. No dispares hasta ver una precisión de ±20 m o mejor.',
+      };
     default:
-      return { code: 'unknown', message: 'Error de ubicación desconocido.' };
+      return {
+        code: 'unknown',
+        rawCode,
+        at: Date.now(),
+        message: 'Error de ubicación desconocido.',
+        instruction: 'Revisá los permisos de ubicación del navegador y recargá la página.',
+      };
   }
+}
+
+function refreshPermission() {
+  if (permissionQueried) return;
+  if (typeof navigator === 'undefined' || !navigator.permissions) return;
+  if (typeof navigator.permissions.query !== 'function') return;
+  permissionQueried = true;
+  try {
+    navigator.permissions
+      .query({ name: 'geolocation' })
+      .then((status) => {
+        permission = status.state || 'unknown';
+        status.onchange = () => {
+          permission = status.state || 'unknown';
+          emit();
+        };
+        emit();
+      })
+      .catch(() => {
+        permissionQueried = false;
+      });
+  } catch {
+    permissionQueried = false;
+  }
+}
+
+export function refreshPermissionState() {
+  refreshPermission();
 }
 
 export function isGeolocationSupported() {
@@ -67,11 +110,17 @@ export function isGeolocationSupported() {
 }
 
 export function startWatching() {
+  refreshPermission();
   if (!isGeolocationSupported()) {
     lastError = {
       code: 'unsupported',
-      message: 'Este navegador no soporta geolocalización.',
+      rawCode: null,
+      at: Date.now(),
+      message: 'Este navegador no entrega la ubicación del teléfono.',
+      instruction:
+        'Abrí esta misma URL en Safari (iPhone) o Chrome (Android) sobre HTTPS. El navegador integrado de FreeMilk no entrega GPS al sitio.',
     };
+    lastGeoError = lastError;
     emit();
     return;
   }
@@ -82,27 +131,33 @@ export function startWatching() {
       (position) => {
         const candidate = normalizeFix(position);
         if (!candidate) return;
-        const fix = { ...candidate, source: 'gps' };
-        const now = Date.now();
-        recentFixes.push(fix);
-        pruneHistory(now);
-        const best = chooseBestFix(recentFixes, now);
-        if (best && evaluateFix(best, now).ok) fallbackFix = null;
+        // La lectura más reciente reemplaza a la anterior: nunca se rescata un
+        // fix viejo aunque haya sido más preciso.
+        latestFix = { ...candidate, source: 'gps' };
         lastError = null;
+        permission = 'granted';
+        rememberLocation({ ...latestFix, source: 'gps' });
         emit();
       },
       (error) => {
         lastError = errorFor(error?.code);
+        lastGeoError = lastError;
+        if (error?.code === 1) permission = 'denied';
         emit();
       },
-      { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 }
+      { enableHighAccuracy: true, maximumAge: 0 }
     );
   } catch {
     watchId = null;
     lastError = {
       code: 'unavailable',
+      rawCode: null,
+      at: Date.now(),
       message: 'No se pudo iniciar el GPS de este navegador.',
+      instruction:
+        'Verificá que los permisos de ubicación estén activos y abrí la página en Safari o Chrome sobre HTTPS.',
     };
+    lastGeoError = lastError;
     emit();
   }
 }
@@ -115,28 +170,15 @@ export function stopWatching() {
   emit();
 }
 
-export function getLatestFix(now = Date.now()) {
-  return currentFix(now);
+// Al volver del segundo plano se descarta la lectura anterior: hace falta una
+// lectura nueva del sistema para volver a habilitar el disparo.
+export function invalidateFix() {
+  latestFix = null;
+  emit();
 }
 
-// Inyecta un fix alternativo (ubicación manual ajustada por el usuario o
-// ubicación aproximada por red) para que la cámara y los reportes lo usen
-// mientras el GPS del navegador no entregue posiciones. Se descarta el historial
-// GPS anterior para respetar la ubicación elegida; una lectura GPS válida
-// posterior la reemplaza.
-export function primeFix(fix) {
-  if (!fix) return;
-  if (!Number.isFinite(fix.lat) || !Number.isFinite(fix.lon)) return;
-  recentFixes = [];
-  fallbackFix = {
-    lat: fix.lat,
-    lon: fix.lon,
-    accuracy: Number.isFinite(fix.accuracy) ? fix.accuracy : 1000,
-    timestamp: Number.isFinite(fix.timestamp) ? fix.timestamp : Date.now(),
-    source: fix.source || 'manual',
-  };
-  lastError = null;
-  emit();
+export function getLatestFix() {
+  return latestFix;
 }
 
 export function getLastError() {

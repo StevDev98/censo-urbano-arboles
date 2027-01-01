@@ -56,7 +56,6 @@
 
           <div id="map-hint" class="map-hint" hidden>
             <span class="map-hint-text" id="map-hint-text"></span>
-            <button id="map-hint-action" class="mini-btn" type="button" hidden></button>
           </div>
 
           <div class="map-fabs">
@@ -68,27 +67,12 @@
             <div class="sheet-body" id="sheet-body"></div>
           </article>
 
-          <div id="location-adjust" class="location-adjust" hidden>
-            <div class="location-crosshair" aria-hidden="true"></div>
-            <div class="location-adjust-card">
-              <strong>Ajustá tu ubicación</strong>
-              <p>
-                Movés el mapa hasta que el centro quede justo sobre donde estás y tocás
-                «Usar esta ubicación».
-              </p>
-              <div class="location-adjust-actions">
-                <button id="btn-adjust-cancel" class="btn ghost" type="button">Cancelar</button>
-                <button id="btn-adjust-use" class="btn primary" type="button">Usar esta ubicación</button>
-              </div>
-            </div>
-          </div>
-
           <div id="map-empty" class="map-empty" hidden>
             <span class="map-empty-icon" id="map-empty-icon"></span>
             <p class="map-empty-title">Todavía no hay árboles en el mapa</p>
             <p class="map-empty-text">
-              Abrí la cámara, apuntá a un árbol y dispará. La ubicación se toma del GPS del
-              teléfono en ese instante.
+              Abrí la cámara, apuntá a un árbol y dispará. La ubicación se toma del GPS real
+              del teléfono en ese instante.
             </p>
             <button class="btn primary" type="button" data-goto="capture">Reportar el primero</button>
           </div>
@@ -97,7 +81,14 @@
         <section id="view-capture" class="view" aria-label="Capturar árbol">
           <div class="capture">
             <div class="camera-frame" id="camera-frame">
-              <video id="camera-video" playsinline muted autoplay></video>
+              <button id="btn-open-camera" class="camera-native-open" type="button">
+                <span class="camera-native-icon" id="btn-open-camera-icon"></span>
+                <strong>Cámara del teléfono</strong>
+                <span>
+                  Tocá para tomar la foto con la cámara nativa. Se usan directamente los datos y
+                  metadatos de la foto.
+                </span>
+              </button>
               <button
                 id="btn-close-capture"
                 class="camera-close icon-btn"
@@ -106,11 +97,7 @@
               ></button>
               <div class="camera-overlay">
                 <div class="reticle" aria-hidden="true"></div>
-                <p class="camera-caption" id="camera-caption">Apuntá al árbol y dispará</p>
-              </div>
-              <div class="camera-off" id="camera-off" hidden>
-                <span class="camera-off-icon" id="camera-off-icon"></span>
-                <p id="camera-off-text">La cámara no está disponible.</p>
+                <p class="camera-caption" id="camera-caption">Tocá para abrir la cámara del teléfono</p>
               </div>
             </div>
 
@@ -118,26 +105,30 @@
               <div class="gps-card" id="gps-card">
                 <span class="gps-light" id="gps-light" aria-hidden="true"></span>
                 <div class="gps-main">
-                  <span class="gps-title" id="gps-title">Buscando GPS…</span>
-                  <span class="gps-detail" id="gps-detail">Se necesita un fix de menos de 30 s y ±20 m.</span>
+                  <span class="gps-title" id="gps-title">Buscando señal GPS…</span>
+                  <span class="gps-detail" id="gps-detail">Se necesita una lectura real de ±20 m o mejor.</span>
                 </div>
                 <span class="gps-accuracy" id="gps-accuracy"></span>
               </div>
 
-              <div class="pending-banner" id="pending-banner" hidden>
-                <span class="pending-banner-icon" id="pending-banner-icon"></span>
-                <div class="pending-banner-text">
-                  <strong>Reporte en espera de GPS</strong>
-                  <span id="pending-banner-detail"></span>
+              <div class="gps-help" id="gps-webview-help" hidden>
+                <strong>Este navegador integrado no entrega la ubicación del teléfono.</strong>
+                <p>
+                  Para el censo oficial abrí la misma URL en Safari (iPhone) o Chrome (Android),
+                  sobre HTTPS, y permití la ubicación precisa. FreeMilk sirve para consultar el
+                  mapa y los reportes, o para capturar con ubicación aproximada.
+                </p>
+                <div class="copy-url-row">
+                  <code id="copy-url-text"></code>
+                  <button id="btn-copy-url" class="mini-btn" type="button">Copiar enlace</button>
                 </div>
-                <button id="btn-discard-pending" class="mini-btn" type="button">Descartar</button>
               </div>
 
               <div class="shutter-row">
-                <label class="btn ghost file-btn" for="native-camera-input">
+                <button id="btn-native-camera" class="btn ghost file-btn" type="button">
                   <span id="native-camera-icon"></span>
                   <span>Cámara</span>
-                </label>
+                </button>
                 <input
                   id="native-camera-input"
                   type="file"
@@ -154,8 +145,10 @@
               </div>
 
               <p class="capture-legal">
-                La coordenada se toma del dispositivo al disparar. Si el GPS no responde, la
-                ubicación se marca como aproximada. No se leen metadatos EXIF.
+                Se usa el GPS real del dispositivo cuando está disponible. Si no alcanza, la foto
+                se guarda con una ubicación aproximada (GPS del momento, metadatos EXIF de la
+                cámara, red o última ubicación conocida) y queda fuera del censo oficial. Nunca se
+                bloquea la captura.
               </p>
             </div>
           </div>
@@ -175,11 +168,11 @@
               <div class="stats-grid">
                 <div class="stat">
                   <strong id="stat-verified">0</strong>
-                  <span>con GPS preciso</span>
+                  <span>con GPS válido</span>
                 </div>
                 <div class="stat">
                   <strong id="stat-approximate">0</strong>
-                  <span>aproximados</span>
+                  <span>fuera del censo</span>
                 </div>
                 <div class="stat">
                   <strong id="stat-pending">0</strong>
@@ -229,11 +222,10 @@
             <div class="panel">
               <h3>Reglas activas</h3>
               <ul class="rules">
-                <li>GPS real: se descartan fixes con más de <strong>30 s</strong> o peores que <strong>±20 m</strong>.</li>
-                <li>Sin GPS válido, el reporte espera en <code>pending_gps</code> hasta 2 minutos.</li>
-                <li>Si el navegador no entrega GPS, la ubicación se marca como aproximada y queda solo en este dispositivo.</li>
-                <li>Solo los reportes con GPS preciso se sincronizan con la base compartida.</li>
-                <li>Sin red, el reporte queda en el dispositivo y se sube al reconectar.</li>
+                <li>GPS real del dispositivo: ±<strong>20 m</strong> o mejor y antigüedad máxima de <strong>30 s</strong> para contar en el censo oficial.</li>
+                <li>Si no hay GPS suficiente, la captura no se bloquea: usa GPS aproximado del momento, EXIF de la foto, red (IP) o la última ubicación conocida, y queda fuera del censo oficial.</li>
+                <li>Sin señal al disparar, la captura queda en cola y se sube al reconectar.</li>
+                <li>Los reportes aproximados antiguos se conservan, pero no son válidos para el censo oficial.</li>
                 <li>Reportes a menos de <strong>5 m</strong> de otro usuario quedan como posible duplicado.</li>
               </ul>
             </div>

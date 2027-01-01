@@ -9,25 +9,35 @@ import {
   putReport,
 } from './db.js';
 import { fetchActiveReports, uploadReport } from './backend.js';
-import { uuid } from './util.js';
+import { safeImageSrc, uuid } from './util.js';
 import {
   getLastError,
   getLatestFix,
+  invalidateFix,
   startWatching,
   stopWatching,
   subscribe as subscribeLocation,
 } from './location.js';
 
-// State machine de la cola:
-//   pending_gps -> la foto se tomó sin fix válido; se espera un fix fresco
+// State machine de la cola. Las capturas nuevas solo nacen con un fix GPS real
+// válido congelado en el instante del disparo:
 //   queued      -> hay fix válido, falta subir
 //   uploading   -> subida en curso
 //   synced      -> el backend confirmó
 //   failed      -> error no reintentable (revisar el backend configurado)
+//   active      -> reporte guardado solo en este dispositivo
+// Los estados pending_gps y las fuentes 'ip'/'manual' solo existen en reportes
+// antiguos: se conservan visibles, pero no se completan ni cuentan para el censo.
 
 const state = {
   reports: [],
-  gps: { fix: null, error: null, watching: false },
+  gps: {
+    fix: null,
+    error: null,
+    lastGeoError: null,
+    permission: 'unknown',
+    watching: false,
+  },
   backend: { configured: false },
   online: typeof navigator === 'undefined' ? true : navigator.onLine !== false,
   syncing: false,
@@ -38,7 +48,8 @@ const state = {
 
 const listeners = new Set();
 let syncTimer = null;
-let pendingGpsStartedAt = null;
+let syncRequested = false;
+let locationUnsubscribe = null;
 
 function errorText(error, fallback = 'Error desconocido') {
   if (!error) return fallback;
@@ -46,16 +57,37 @@ function errorText(error, fallback = 'Error desconocido') {
   return error.message || error.name || String(error) || fallback;
 }
 
-// Un fix "manual" (elegido por el usuario en el mapa) o "ip" (aproximado por
-// red) se acepta cuando el GPS del navegador no entrega posiciones. Solo estos
-// orígenes pueden saltar la regla de ≤20 m; el GPS real sigue exigiéndola.
-function isFallbackFix(fix) {
+// Un reporte es válido para el censo oficial solo si su ubicación proviene del
+// GPS del dispositivo, con precisión ≤ 20 m y con una lectura de ≤ 30 s.
+export function isOfficialGpsReport(report) {
+  if (!report) return false;
+  const age = Number.isFinite(report.gps_age_ms) ? report.gps_age_ms : 0;
   return Boolean(
-    fix &&
-      (fix.source === 'manual' || fix.source === 'ip') &&
-      Number.isFinite(fix.lat) &&
-      Number.isFinite(fix.lon)
+    report.location_source === 'gps' &&
+      Number.isFinite(report.lat) &&
+      Number.isFinite(report.lon) &&
+      Number.isFinite(report.accuracy) &&
+      report.accuracy >= 0 &&
+      report.accuracy <= LIMITS.maxAccuracyM &&
+      age <= LIMITS.maxFixAgeMs &&
+      report.status !== 'pending_gps'
   );
+}
+
+export function isApproximateReport(report) {
+  if (!report) return false;
+  return !isOfficialGpsReport(report);
+}
+
+const UPLOAD_SOURCES = new Set(['gps', 'exif', 'ip', 'manual']);
+
+export function isUploadableReport(report) {
+  if (!report) return false;
+  if (report.status === 'pending_gps') return false;
+  if (!Number.isFinite(report.lat) || !Number.isFinite(report.lon)) return false;
+  if (!Number.isFinite(report.accuracy) || report.accuracy < 0) return false;
+  const source = report.location_source || 'gps';
+  return UPLOAD_SOURCES.has(source);
 }
 
 function emit() {
@@ -93,52 +125,127 @@ export async function loadReports() {
 export function startGps() {
   if (state.gps.watching) return;
   startWatching();
-  subscribeLocation(({ fix, error, watching }) => {
-    state.gps = { fix, error, watching };
+  if (locationUnsubscribe) locationUnsubscribe();
+  locationUnsubscribe = subscribeLocation((locationState) => {
+    state.gps = locationState;
     emit();
-    if (fix && state.reports.some((report) => report.status === 'pending_gps')) {
-      pendingGpsStartedAt = pendingGpsStartedAt ?? Date.now();
-    }
   });
 }
 
-export function stopGps() {
+export function stopGps({ clearFix = false } = {}) {
   stopWatching();
+  if (clearFix) invalidateFix();
+  if (locationUnsubscribe) {
+    locationUnsubscribe();
+    locationUnsubscribe = null;
+  }
 }
 
-// Crea el reporte con la foto y el fix más reciente. El estado depende de si ese
-// fix cumple frescura + precisión en el momento exacto del disparo.
-export async function createReport({ image, source = 'camera', now = Date.now() }) {
-  const fix = getLatestFix(now);
-  const evaluation = evaluateFix(fix, now, LIMITS);
-  const approximate = isFallbackFix(fix);
-  const fallback = !evaluation.ok && approximate;
-  const accepted = evaluation.ok || fallback;
-  const acceptedEvaluation = fallback
-    ? { ...evaluation, ok: true, reason: null, fallback: fix.source }
-    : evaluation;
-  const backend = isBackendConfigured(loadConfig());
-  const canUpload = Boolean(backend && accepted && !approximate);
-  const locationSource = accepted
-    ? fix.source === 'manual' || fix.source === 'ip'
-      ? fix.source
-      : 'gps'
-    : null;
+// Congela la lectura GPS vigente en el instante indicado. Devuelve la lectura
+// aunque sea imprecisa o vieja: se usará como ubicación aproximada. Solo
+// devuelve fix null si el navegador no entregó ninguna lectura GPS con
+// coordenadas válidas.
+export function freezeCaptureFix(now = Date.now()) {
+  const candidate = getLatestFix();
+  const evaluation = evaluateFix(candidate, now, LIMITS);
+  const usable =
+    candidate &&
+    Number.isFinite(candidate.lat) &&
+    Number.isFinite(candidate.lon) &&
+    Number.isFinite(candidate.accuracy) &&
+    candidate.accuracy >= 0 &&
+    candidate.lat >= -90 &&
+    candidate.lat <= 90 &&
+    candidate.lon >= -180 &&
+    candidate.lon <= 180 &&
+    Number.isFinite(candidate.timestamp) &&
+    (!candidate.source || candidate.source === 'gps');
+  if (!usable) return { fix: null, evaluation, official: false };
+  return {
+    fix: {
+      lat: candidate.lat,
+      lon: candidate.lon,
+      accuracy: candidate.accuracy,
+      timestamp: candidate.timestamp,
+      source: 'gps',
+    },
+    evaluation,
+    official: evaluation.ok,
+  };
+}
 
+function locationFromFrozen(frozen, now) {
+  if (!frozen || !frozen.fix) return null;
+  const fix = frozen.fix;
+  return {
+    lat: fix.lat,
+    lon: fix.lon,
+    accuracy: fix.accuracy,
+    location_source: 'gps',
+    fix_timestamp: fix.timestamp,
+    gps_age_ms: Math.max(0, Math.round(frozen.evaluation?.ageMs ?? now - fix.timestamp)),
+    official: frozen.official === true,
+  };
+}
+
+// Crea el reporte con la foto y la ubicación congelada al disparar. Acepta
+// ubicación GPS real o una ubicación aproximada (EXIF, IP, última conocida).
+// Si la ubicación no tiene coordenadas, guarda el reporte solo en este
+// dispositivo para no bloquear nunca al censista.
+export async function createReport({
+  image,
+  source = 'camera',
+  now = Date.now(),
+  frozenFix = null,
+  location = null,
+}) {
+  let loc = location;
+  let evaluation = null;
+  if (!loc) {
+    const frozen = frozenFix || freezeCaptureFix(now);
+    evaluation = frozen.evaluation;
+    loc = locationFromFrozen(frozen, now);
+    if (!loc) {
+      return { report: null, evaluation };
+    }
+  }
+
+  const hasCoords =
+    Number.isFinite(loc.lat) &&
+    Number.isFinite(loc.lon) &&
+    loc.lat >= -90 &&
+    loc.lat <= 90 &&
+    loc.lon >= -180 &&
+    loc.lon <= 180;
+  const fixMs = Number.isFinite(loc.fix_timestamp)
+    ? loc.fix_timestamp
+    : Date.parse(loc.fix_timestamp);
+  const fixTimestamp = Number.isFinite(fixMs) ? fixMs : now;
+  const age = Number.isFinite(loc.gps_age_ms)
+    ? Math.max(0, Math.round(loc.gps_age_ms))
+    : Math.max(0, Math.round(now - fixTimestamp));
+  const locationSource = hasCoords ? loc.location_source || 'gps' : 'none';
+  const backend = hasCoords && isBackendConfigured(loadConfig());
   const report = {
     id: uuid(),
     image,
-    lat: accepted ? fix.lat : null,
-    lon: accepted ? fix.lon : null,
-    accuracy: accepted ? fix.accuracy : evaluation.accuracy,
+    lat: hasCoords ? loc.lat : null,
+    lon: hasCoords ? loc.lon : null,
+    accuracy:
+      hasCoords && Number.isFinite(loc.accuracy) && loc.accuracy >= 0
+        ? loc.accuracy
+        : hasCoords
+          ? 5000
+          : null,
     captured_at: new Date(now).toISOString(),
-    fix_timestamp: accepted ? (fallback ? now : fix.timestamp) : null,
-    gps_age_ms: evaluation.ageMs,
-    gps_reason: accepted ? null : evaluation.reason,
+    fix_timestamp: new Date(fixTimestamp).toISOString(),
+    gps_age_ms: hasCoords ? age : 0,
+    gps_reason: null,
     location_source: locationSource,
+    census_valid: Boolean(hasCoords && loc.official === true),
     source,
-    status: accepted ? (canUpload ? 'queued' : 'active') : 'pending_gps',
-    local_only: accepted ? !canUpload : false,
+    status: backend ? 'queued' : 'active',
+    local_only: !backend,
     attempts: 0,
     last_error: null,
     remote_id: null,
@@ -149,7 +256,7 @@ export async function createReport({ image, source = 'camera', now = Date.now() 
 
   await putReport(report);
   await loadReports();
-  return { report, evaluation: acceptedEvaluation };
+  return { report, evaluation };
 }
 
 export function describeGps(evaluation) {
@@ -157,6 +264,8 @@ export function describeGps(evaluation) {
   switch (evaluation.reason) {
     case 'missing':
       return 'Sin señal GPS todavía.';
+    case 'source':
+      return 'La ubicación no proviene del GPS del dispositivo.';
     case 'stale':
       return `El GPS está viejo (${Math.round((evaluation.ageMs || 0) / 1000)} s).`;
     case 'inaccurate':
@@ -168,63 +277,13 @@ export function describeGps(evaluation) {
   }
 }
 
-export function pendingGpsCountdown(now = Date.now()) {
-  const pendings = state.reports.filter((report) => report.status === 'pending_gps');
-  if (!pendings.length) return null;
-  const oldest = Math.min(...pendings.map((report) => new Date(report.created_at).getTime()));
-  const remaining = LIMITS.pendingGpsTtlMs - (now - oldest);
-  return remaining > 0 ? remaining : 0;
-}
-
-// Un reporte pending_gps se completa cuando llega un fix fresco dentro de la
-// ventana TTL. Si la ventana se vence, se descarta: no se georreferencia una foto
-// vieja con una ubicación nueva (SPEC §3.1).
-async function settlePendingGps(now) {
-  const pendings = state.reports.filter((report) => report.status === 'pending_gps');
-  if (!pendings.length) return false;
-
-  const fix = getLatestFix(now);
-  const evaluation = evaluateFix(fix, now, LIMITS);
-  const fallback = isFallbackFix(fix);
-  const backend = isBackendConfigured(loadConfig());
-  let changed = false;
-
-  for (const report of pendings) {
-    const createdAt = new Date(report.created_at).getTime();
-    if (evaluation.ok || fallback) {
-      const canUpload = Boolean(backend && evaluation.ok && !fallback);
-      await putReport({
-        ...report,
-        lat: fix.lat,
-        lon: fix.lon,
-        accuracy: fix.accuracy,
-        fix_timestamp: fallback ? now : fix.timestamp,
-        gps_age_ms: evaluation.ageMs,
-        gps_reason: null,
-        location_source: fallback ? fix.source : 'gps',
-        status: canUpload ? 'queued' : 'active',
-        local_only: !canUpload,
-      });
-      changed = true;
-    } else if (now - createdAt > LIMITS.pendingGpsTtlMs) {
-      await putReport({
-        ...report,
-        status: 'failed',
-        last_error:
-          'Sin GPS válido dentro de los 2 minutos posteriores a la foto. Acércate al árbol y vuelve a disparar.',
-      });
-      changed = true;
-    }
-  }
-
-  if (changed) await loadReports();
-  return changed;
-}
-
 // Reintenta todos los reportes en cola. La RPC del backend es idempotente por id,
 // así que un timeout durante la subida no genera duplicados.
 export async function syncNow({ manual = false } = {}) {
-  if (state.syncing) return { skipped: true };
+  if (state.syncing) {
+    syncRequested = true;
+    return { skipped: true };
+  }
   state.syncing = true;
   emit();
 
@@ -241,21 +300,28 @@ export async function syncNow({ manual = false } = {}) {
       return { offline: true };
     }
 
+    // Si el backend se configuró o la red volvió después de crear reportes
+    // locales, esos reportes activos deben entrar a la cola antes de sincronizar.
+    // Los fallidos solo se reintentan en una sincronización manual (o al
+    // reconectar el backend), no en cada reintento automático.
+    await enqueueLocalOnly({ retryFailed: manual });
+
     const all = await getAllReports();
     const queued = all.filter(
-      (report) =>
-        report.status === 'queued' &&
-        report.location_source !== 'ip' &&
-        report.location_source !== 'manual'
+      (report) => report.status === 'queued' && isUploadableReport(report)
     );
     state.lastSyncError = null;
 
-    for (const report of queued) {
-      await putReport({ ...report, status: 'uploading' });
+    for (const queuedReport of queued) {
+      const current = await getReport(queuedReport.id);
+      if (!current || current.status !== 'queued') continue;
+      await putReport({ ...current, status: 'uploading' });
       try {
-        const remote = await uploadReport(report);
+        const remote = await uploadReport(current);
+        const latest = await getReport(current.id);
+        if (!latest) continue;
         await putReport({
-          ...report,
+          ...latest,
           status: 'synced',
           remote_id: remote.id,
           remote_status: remote.status,
@@ -265,17 +331,23 @@ export async function syncNow({ manual = false } = {}) {
         });
         uploaded += 1;
       } catch (error) {
-        failed += 1;
-        const attempts = (report.attempts || 0) + 1;
+        const attempts = (current.attempts || 0) + 1;
         const transient = error?.retryable === true;
+        const fatal = error?.code === 'CONFIG' || error?.code === 'AUTH';
+        const latest = await getReport(current.id);
+        if (!latest) {
+          if (fatal) break;
+          continue;
+        }
+        failed += 1;
         await putReport({
-          ...report,
+          ...latest,
           status: transient ? 'queued' : 'failed',
           attempts,
           last_error: errorText(error),
         });
         state.lastSyncError = errorText(error);
-        if (error?.code === 'CONFIG' || error?.code === 'AUTH') break;
+        if (fatal) break;
       }
     }
 
@@ -288,7 +360,10 @@ export async function syncNow({ manual = false } = {}) {
     state.syncing = false;
     await loadReports();
     emit();
-    if (manual) scheduleSync();
+    if (manual || syncRequested) {
+      syncRequested = false;
+      scheduleSync(50);
+    }
   }
 }
 
@@ -310,25 +385,10 @@ export async function retryReport(id) {
   if (!report) return;
   if (report.status === 'failed') {
     const hasCoords = Number.isFinite(report.lat) && Number.isFinite(report.lon);
-    const approximate =
-      report.location_source === 'ip' || report.location_source === 'manual';
     if (!hasCoords) {
-      // Falló el GPS: vuelve a esperar un fix válido con una ventana nueva de 2 min.
       await putReport({
         ...report,
-        status: 'pending_gps',
-        created_at: new Date().toISOString(),
-        last_error: null,
-      });
-      await loadReports();
-      return;
-    }
-    if (approximate) {
-      await putReport({
-        ...report,
-        status: 'active',
-        local_only: true,
-        last_error: null,
+        last_error: 'Foto antigua sin GPS validado. No se completa con una ubicación posterior.',
       });
       await loadReports();
       return;
@@ -351,24 +411,24 @@ export async function discardAll() {
   await loadReports();
 }
 
-export async function takePhoto(file, source = 'file', capturedAt = Date.now()) {
+export async function takePhoto(file, source = 'file', capturedAt = Date.now(), location = null) {
   state.capturing = true;
   emit();
   try {
     const image = await processImageFile(file);
-    return await createReport({ image, source, now: capturedAt });
+    return await createReport({ image, source, now: capturedAt, location });
   } finally {
     state.capturing = false;
     emit();
   }
 }
 
-export async function shootFromVideo(video, capturedAt = Date.now()) {
+export async function shootFromVideo(video, capturedAt = Date.now(), location = null) {
   state.capturing = true;
   emit();
   try {
     const image = await captureVideoFrame(video);
-    return await createReport({ image, source: 'camera', now: capturedAt });
+    return await createReport({ image, source: 'camera', now: capturedAt, location });
   } finally {
     state.capturing = false;
     emit();
@@ -388,6 +448,8 @@ export async function loadMapReports() {
       accuracy: report.accuracy,
       captured_at: report.captured_at,
       created_at: report.created_at,
+      fix_timestamp: report.fix_timestamp || null,
+      gps_age_ms: report.gps_age_ms ?? null,
       image_url: report.image_url || null,
       location_source: report.location_source || null,
       local: true,
@@ -418,23 +480,24 @@ export async function loadMapReports() {
 // Devuelve la imagen del reporte para mostrarla: la local si existe, si no la URL.
 export async function reportImageUrl(report) {
   if (report.image instanceof Blob) return URL.createObjectURL(report.image);
-  if (report.image_url) return report.image_url;
+  if (report.image_url) return safeImageSrc(report.image_url);
   if (report.id) {
     const stored = await getReport(report.id);
     if (stored?.image instanceof Blob) return URL.createObjectURL(stored.image);
+    if (stored?.image_url) return safeImageSrc(stored.image_url);
   }
   return '';
 }
 
 // Repara estados que quedaron colgados por una recarga durante la subida.
+// Los pending_gps antiguos no se tocan: no se completan con un GPS posterior.
 export async function recoverInterrupted() {
   const all = await getAllReports();
   for (const report of all) {
-    const approximate =
-      report.location_source === 'ip' || report.location_source === 'manual';
+    const hasCoords = Number.isFinite(report.lat) && Number.isFinite(report.lon);
     if (report.status === 'uploading') {
-      await putReport({ ...report, status: approximate ? 'active' : 'queued' });
-    } else if (report.status === 'queued' && approximate) {
+      await putReport({ ...report, status: hasCoords ? 'queued' : 'active' });
+    } else if (report.status === 'queued' && !hasCoords) {
       await putReport({ ...report, status: 'active', local_only: true });
     }
   }
@@ -446,25 +509,18 @@ export function fixNow() {
   return { fix, evaluation: evaluateFix(fix, Date.now(), LIMITS), error: getLastError() };
 }
 
-// Avanza los pending_gps: los completa con un fix válido o los vence a los 2 min.
-export async function tick(now = Date.now()) {
-  return settlePendingGps(now);
-}
-
 // Al conectar Supabase, los reportes que estaban solo en el dispositivo pasan a
 // la cola de subida, y los que habían fallado con coordenadas se reintentan.
-export async function enqueueLocalOnly() {
+export async function enqueueLocalOnly({ retryFailed = true } = {}) {
   const all = await getAllReports();
   let moved = 0;
   for (const report of all) {
-    const approximate =
-      report.location_source === 'ip' || report.location_source === 'manual';
-    const localActive = report.status === 'active' && !report.remote_id && !approximate;
+    const hasCoords = Number.isFinite(report.lat) && Number.isFinite(report.lon);
+    const localActive = report.status === 'active' && !report.remote_id && hasCoords;
     const failedWithCoords =
+      retryFailed &&
       report.status === 'failed' &&
-      Number.isFinite(report.lat) &&
-      Number.isFinite(report.lon) &&
-      !approximate;
+      hasCoords;
     if (localActive || failedWithCoords) {
       await putReport({
         ...report,

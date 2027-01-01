@@ -62,6 +62,28 @@ export function formatCoord(value) {
 }
 
 export function safeImageSrc(value) {
-  const src = String(value || '');
-  return /^(https?:|blob:|data:image\/)/i.test(src) ? src : '';
+  const src = String(value || '').trim();
+  if (!src) return '';
+  try {
+    const url = new URL(src);
+    return url.protocol === 'https:' ? url.href : '';
+  } catch {
+    return '';
+  }
+}
+
+// Las fotos remotas deben pertenecer al bucket público del backend configurado.
+// Así una URL externa guardada por error no se carga al abrir la ficha.
+export function safeStorageImageSrc(value, supabaseUrl) {
+  const src = safeImageSrc(value);
+  if (!src) return '';
+  try {
+    const url = new URL(src);
+    const base = new URL(supabaseUrl);
+    if (url.protocol !== 'https:' || url.origin !== base.origin) return '';
+    if (!url.pathname.startsWith('/storage/v1/object/public/tree-photos/')) return '';
+    return url.href;
+  } catch {
+    return '';
+  }
 }

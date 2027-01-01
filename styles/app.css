@@ -733,6 +733,51 @@ body.is-adjusting .tabbar {
   background: radial-gradient(circle at 50% 35%, #1c3325, #0a120d 72%);
 }
 
+.camera-native-open {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 76px 28px 90px;
+  border: 0;
+  background: transparent;
+  color: #e8f0e9;
+  text-align: center;
+  cursor: pointer;
+}
+
+.camera-native-icon {
+  display: grid;
+  place-items: center;
+  width: 66px;
+  height: 66px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.09);
+  color: #dfeee2;
+}
+
+.camera-native-icon .icon {
+  width: 30px;
+  height: 30px;
+}
+
+.camera-native-open strong {
+  font-family: var(--font-serif);
+  font-size: 21px;
+  line-height: 1.2;
+}
+
+.camera-native-open span:last-child {
+  max-width: 270px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: #bacdbf;
+}
+
 #camera-video {
   position: absolute;
   inset: 0;
@@ -928,6 +973,60 @@ body.is-adjusting .tabbar {
   font-weight: 800;
   color: var(--forest-dark);
   white-space: nowrap;
+}
+
+.gps-help {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 12px;
+  border-radius: 15px;
+  border: 1px solid #d9c49a;
+  background: #fbf4e4;
+  color: #5e4418;
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.gps-help strong {
+  font-size: 12px;
+}
+
+.gps-help p {
+  margin: 0;
+}
+
+.copy-url-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.copy-url-row code {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 6px 8px;
+  border-radius: 9px;
+  background: #ffffff;
+  border: 1px solid #e6d7b6;
+  font-size: 10.5px;
+  color: #3f3219;
+}
+
+.copy-url-row .mini-btn {
+  flex: none;
+  padding: 6px 9px;
+  font-size: 11px;
+  font-weight: 700;
+  border-radius: 10px;
+  border: 1px solid #c9a86b;
+  background: #ffffff;
+  color: #5e4418;
+  cursor: pointer;
 }
 
 .pending-banner {

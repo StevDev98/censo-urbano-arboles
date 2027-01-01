@@ -22,9 +22,9 @@ function featuresFromReports(reports) {
         local: report.local ? 1 : 0,
         accuracy: Number(report.accuracy) || 0,
         approximate:
-          report.location_source === 'ip' ||
-          report.location_source === 'manual' ||
-          Number(report.accuracy) > 20
+          report.location_source !== 'gps' ||
+          Number(report.accuracy) > 20 ||
+          (Number.isFinite(Number(report.gps_age_ms)) && Number(report.gps_age_ms) > 30000)
             ? 1
             : 0,
       },

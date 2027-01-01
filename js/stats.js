@@ -1,3 +1,5 @@
+import { LIMITS } from './config.js';
+
 // Resumen local del aporte del usuario. No cuenta fotos pendientes ni posibles
 // duplicados como árboles registrados. Separa las ubicaciones precisas de las
 // aproximadas para no inflar la calidad del dato.
@@ -32,10 +34,12 @@ export function summarizeReports(reports = []) {
     if (!active || !Number.isFinite(report.lat) || !Number.isFinite(report.lon)) continue;
 
     summary.trees += 1;
+    const age = Number.isFinite(report.gps_age_ms) ? report.gps_age_ms : 0;
     const preciseGps =
       report.location_source === 'gps' &&
       Number.isFinite(report.accuracy) &&
-      report.accuracy <= 20;
+      report.accuracy <= LIMITS.maxAccuracyM &&
+      age <= LIMITS.maxFixAgeMs;
     if (preciseGps) summary.verified += 1;
     else summary.approximate += 1;
   }

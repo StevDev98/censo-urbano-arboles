@@ -1,54 +1,88 @@
 # Censo Urbano de Árboles
 
-MVP web (sin build, sin servidor) del censo ciudadano de árboles: **abrir cámara → foto → GPS fresco del dispositivo → enviar al mapa**.
+MVP web (sin build, sin servidor) del censo ciudadano de árboles: **abrir cámara → foto → GPS real del dispositivo → enviar al mapa**.
 
 Basado en los flujos de `mapilio/mobile-apps` (Apache-2.0) y en las reglas de `SPEC.md`.
 
+## Captura oficial en campo
+
+El censo oficial usa **la ubicación de alta precisión que entrega el sistema operativo al navegador del teléfono** para los reportes que cuentan en el censo. Para no bloquear nunca al censista, si el GPS no está disponible o no alcanza la precisión, la app guarda el reporte con la **mejor ubicación aproximada posible** y lo marca como fuera del censo oficial.
+
+1. Abrí la URL pública del censo en **Safari (iPhone)** o **Chrome (Android)**, sobre **HTTPS**. Dentro de FreeMilk la app sirve para consultar el mapa y los reportes, o para capturar con ubicación aproximada; para que el reporte cuente en el censo oficial hace falta un navegador que entregue GPS.
+2. Permití la ubicación **precisa** cuando el navegador la pida. En iPhone: Ajustes → Safari → Ubicación → Permitir. En Android: Chrome → Configuración del sitio → Ubicación → Permitir.
+3. Entrá a **Reportar**: la cámara nativa del teléfono se abre directamente. Si el GPS da **±20 m o mejor** y la lectura tiene **30 s o menos**, la tarjeta muestra **GPS real listo** y el reporte cuenta para el censo oficial.
+4. Apuntá al árbol y dispará. El obturador está siempre habilitado: la app elige la mejor ubicación disponible en ese instante, en este orden: GPS real válido (censo oficial), GPS real aunque sea impreciso o viejo, coordenadas EXIF de la foto cuando se usa el selector/cámara nativa, última ubicación reciente del dispositivo y, si hay red, ubicación aproximada por IP. Si no hay ninguna, guarda el reporte solo en el dispositivo sin coordenada para que la captura no se pierda.
+5. Sin conexión, la captura con coordenadas queda en cola y se sube al reconectar. Perder señal no borra un reporte válido. El GPS del teléfono funciona sin red, aunque el primer fix puede tardar más.
+
+Tipos de ubicación y qué significan:
+
+- **GPS real válido** (`gps`, ±20 m y ≤ 30 s): cuenta para el censo oficial.
+- **GPS aproximado** (`gps` pero impreciso o viejo): se conserva con su precisión real y queda fuera del censo oficial.
+- **EXIF** (`exif`): coordenadas de los metadatos de la foto, útiles con la cámara nativa; aproximadas y fuera del censo.
+- **Red / IP** (`ip`) y **última ubicación conocida**: respaldo aproximado para no bloquear la captura; fuera del censo oficial.
+- **Sin coordenada** (`none`): último recurso guardado solo en el dispositivo.
+
+La tarjeta y el diagnóstico indican el caso y qué revisar: permiso denegado, ubicación desactivada, búsqueda sin señal o precisión insuficiente. Un GPS obtenido después de la foto no completa una captura anterior: `pending_gps` ya no se crea para capturas nuevas.
+
 ## Probar
 
-- **Run** en FreeMilk abre el preview (`censo-urbano-de-arboles-o3jo--preview.freemilk.app`).
-- Sin backend configurado, la app funciona en **modo local**: los reportes se guardan en IndexedDB y se ven en el mapa del dispositivo.
+- **Run** en FreeMilk abre el preview (`censo-urbano-de-arboles-o3jo--preview.freemilk.app`). Para el censo oficial abrí esa misma URL en Safari o Chrome.
+- Sin backend configurado, la app funciona en **modo local** (prueba, no inventario oficial): los reportes se guardan en IndexedDB y se ven en el mapa del dispositivo.
 - **Ajustes está oculto en la página pública.** Para abrirlo, agregá `?ajustes=1` (o `#ajustes`) a la URL; el botón de ajustes aparece y la vista se abre directamente. Sin ese parámetro, los visitantes solo ven Mapa, Reportar y Reportes.
-- Para publicar al backend: abrí la app con `?ajustes=1` → pegá **Project URL** y **anon key** de Supabase → *Guardar y probar*. Los reportes locales con GPS preciso pasan a la cola de subida; los aproximados quedan solo en el dispositivo.
+- Para publicar al backend: abrí la app con `?ajustes=1` → pegá **Project URL** y **anon key** de Supabase → *Guardar y probar*. Los reportes con coordenadas (GPS o aproximados) pasan a la cola de subida; los que no tienen ninguna coordenada quedan locales.
 
-> La cámara en vivo (`getUserMedia`) y el GPS requieren **HTTPS** (el preview de FreeMilk lo es). Si el navegador bloquea la cámara, el botón **Cámara** abre la cámara nativa (`capture="environment"`).
+> El GPS requiere **HTTPS** (el preview de FreeMilk lo es). La foto se toma directamente con la **cámara nativa del teléfono** mediante el selector de imagen con `capture="environment"`, sin usar la cámara web (`getUserMedia`).
 
 ## Ubicación en el mapa
 
-- Al abrir la app se intenta obtener la **ubicación real del dispositivo** (`getCurrentPosition`) y el mapa se centra ahí con zoom de calle.
-- En el navegador integrado de FreeMilk la API de geolocalización puede no llamar nunca a sus callbacks aunque estén los permisos. La app lo detecta con un timeout propio de 4 s y usa un **respaldo por red (IP)** para centrar el mapa en la ciudad aproximada.
-- Con el respaldo por red aparece el botón **Ajustar** en el aviso del mapa: movés el mapa hasta tu ubicación exacta y tocás «Usar esta ubicación». Esa ubicación manual queda guardada en el dispositivo y se usa para los reportes.
-- Si el GPS real empieza a responder, tiene prioridad y reemplaza a la ubicación aproximada o manual.
-- Los reportes con ubicación aproximada por red se marcan como «aproximada» (`accuracy_m = 1000`); los ajustados manualmente guardan `±20 m` y origen manual, y las estadísticas los cuentan como aproximados, no como GPS preciso. Ambos quedan solo en el dispositivo y no se suben a Supabase.
-- El GPS conserva las últimas lecturas recientes y elige la más precisa: una lectura nueva con peor precisión no reemplaza a una buena todavía vigente.
-- En el mapa, los puntos aproximados se muestran en color ámbar y el contador los separa de los árboles con GPS preciso.
-- La ubicación de un reporte nunca sale de EXIF.
-- Si no hay ni GPS ni red, el mapa queda en una vista mundial con un aviso y el botón **Ajustar** permite marcar la ubicación manualmente. No se usa una ciudad fija de ejemplo.
+- Al iniciar la página la app pide la ubicación del usuario y centra el mapa cuando llega un fix GPS real. El botón de ubicación permite repetir la consulta; el mapa se centra con GPS real, nunca con IP.
+- El seguimiento usa solo `watchPosition` con alta precisión y `maximumAge: 0`, sin corte de tiempo propio. Si el sistema tarda o está abierto el pedido de permiso, se espera su respuesta; el tiempo de espera nunca se convierte en ubicación aproximada.
+- Se evalúa siempre la **lectura más reciente**; no se rescata una lectura anterior más precisa que pueda ser de otro lugar. Límites: antigüedad ≤ 30 s y precisión ≤ 20 m.
+- El seguimiento se activa solo durante la captura o una consulta explícita y se detiene al salir. Al volver del segundo plano se descarta la lectura anterior y se exige una nueva.
+- En un navegador integrado que no entrega ubicación (como el WebView de FreeMilk) aparece el aviso con la URL y un botón **Copiar enlace** para abrirla en Safari o Chrome.
+- Los reportes aproximados (GPS impreciso o viejo, EXIF, IP, ajuste manual o reportes antiguos sin GPS validado) se conservan visibles en el mapa y en la lista, pero quedan marcados como **fuera del censo** y fuera de los recuentos oficiales. Los `pending_gps` viejos no se completan con una ubicación obtenida después.
+- Todas las fotos se toman con la cámara nativa del teléfono; las que traen EXIF con GPS usan esas coordenadas como respaldo aproximado.
 
 ## Reglas implementadas (SPEC §3)
 
 | Regla | Dónde |
 |---|---|
-| Ubicación del dispositivo, nunca EXIF | `js/location.js`, `js/image.js`, `js/store.js` |
-| Frescura ≤ 30 s y accuracy ≤ 20 m | `js/gps.js` (puro, con tests) |
-| `accuracy_m` y `captured_at` persistidos | `js/store.js` (IndexedDB) y `supabase/schema.sql` |
-| `pending_gps` sin GPS válido, vence a los 2 min | `js/store.js` (`settlePendingGps`) |
+| Ubicación del dispositivo; EXIF/IP solo como respaldo aproximado | `js/location.js`, `js/exif.js`, `js/fallback-location.js`, `js/store.js` |
+| Censo oficial solo con GPS real ≤ 20 m y ≤ 30 s | `js/gps.js` (puro, con tests), `js/stats.js` |
+| Fix congelado al disparar; la captura nunca se bloquea | `js/store.js` (`freezeCaptureFix`, `createReport`) |
+| `accuracy_m`, `captured_at`, `location_source`, hora y antigüedad del fix | `js/store.js` y `supabase/schema.sql` |
 | Cola offline con reintento al reconectar | `js/store.js`, `js/db.js`, eventos `online/offline` |
 | Deduplicación 5 m entre usuarios en backend | `insert_tree_report` en `supabase/schema.sql` |
 | Sin taxonomía, DAP ni fitosanitario | alcance cerrado |
 
 ## Backend Supabase
 
-1. Crear proyecto en Supabase.
-2. Authentication → Sign In / Providers → activar **Allow anonymous sign-ins**.
-3. SQL Editor → ejecutar `supabase/schema.sql` completo (crea `tree_reports`, `app_config`, bucket `tree-photos`, policies RLS, RPC `insert_tree_report`, RPC `list_active_tree_reports` y la vista `tree_reports_active_count`).
-4. Project Settings → API → copiar Project URL y anon key a Ajustes en la app (abriendo la URL con `?ajustes=1`).
+La base ya está creada en el proyecto `larlrrlcfmemwwrwzzad`: PostGIS en `extensions`, tablas `tree_reports` y `app_config`, bucket público `tree-photos` con policies, RPC `insert_tree_report` (dedup espacial de 5 m e idempotencia por id) y `list_active_tree_reports`, y la vista `tree_reports_active_count`. La app apunta a ese proyecto por defecto.
 
-El `service_role` nunca se usa en el cliente. `user_id` se resuelve con `auth.uid()` dentro de la RPC.
+Después de este cambio hay que ejecutar `supabase/schema.sql` completo en el SQL Editor de Supabase. Es idempotente: agrega a `tree_reports` las columnas `location_source`, `fix_timestamp` y `fix_age_ms`, migra los reportes existentes (los anteriores quedan como GPS con antigüedad 0), actualiza `insert_tree_report` y `list_active_tree_reports`, y deja `tree_reports_active_count` contando solo reportes con GPS válido (`location_source = 'gps'`, `accuracy_m ≤ 20` y `fix_age_ms ≤ 30000`). La RPC admite orígenes `gps`, `exif`, `ip` y `manual`, con `accuracy_m ≤ 100000` y una diferencia coherente entre la hora del fix y la hora de la foto (hasta 24 h). Los reportes aproximados se guardan y se muestran en el mapa, pero la vista oficial los excluye. Esto documenta el origen, pero una llamada directa al backend todavía puede falsear valores: no es una garantía criptográfica.
+
+El bucket `tree-photos` es público, acepta solo JPEG/WebP y rechaza archivos de más de 1 MB. Las fotos se recomprimen en el teléfono a 1280 px (calidad 0,82) y, si igual superan ese límite, la app baja la calidad antes de subir, así que nunca se acumulan originales de cámara. Cada reporte tiene una URL fija, cacheada un año en la CDN: cambiar la foto de un árbol significa subirla con otro id.
+
+Falta un único interruptor del lado de Auth: Authentication → Sign In / Providers → activar **Allow anonymous sign-ins**. Mientras esté apagado, los reportes quedan en el dispositivo y la app muestra el aviso correspondiente.
+
+Para usar otro proyecto: ejecutar `supabase/schema.sql` completo en el SQL Editor y cambiar Project URL y clave desde Ajustes (`?ajustes=1`).
+
+El `service_role` nunca se usa en el cliente. `user_id` se resuelve con `auth.uid()` dentro de la RPC; `anon` solo puede leer reportes activos y no puede insertar ni editar directamente.
+
+## Comprobación en campo
+
+En un iPhone con Safari y un Android con Chrome, sobre HTTPS:
+
+1. Con un punto conocido, comparar las coordenadas que muestra la ficha del reporte y verificar `accuracy_m`, `location_source`, `captured_at`, `fix_timestamp` y `fix_age_ms` en la tabla `tree_reports`.
+2. Confirmar que el reporte con GPS real válido cuenta en `tree_reports_active_count` y que uno aproximado aparece en el mapa pero queda fuera del conteo.
+3. Repetir denegando el permiso, con Servicios de ubicación apagados, con el teléfono dentro de un vehículo y bajo copa densa: la captura debe guardarse igual con la mejor ubicación aproximada disponible y quedar marcada fuera del censo, sin bloquear al usuario.
+4. Dentro de FreeMilk, confirmar que la captura funciona con EXIF/IP/última ubicación conocida y que aparece el aviso con el enlace copiable para abrir en Safari/Chrome.
+5. Con la página ya cargada y sin red, comprobar que una captura con coordenadas queda en cola; al reconectar debe sincronizarse.
+6. Revisar que los reportes antiguos aproximados sigan visibles pero marcados fuera del censo.
 
 ## Publicar en GitHub
 
-El repositorio no incluye credenciales ni claves: la URL y la anon key de Supabase se cargan en Ajustes y quedan solo en el navegador. Para subirlo a una cuenta de GitHub:
+El repositorio no incluye claves secretas. Solo lleva la clave pública (`publishable`) del proyecto, pensada para el navegador y protegida por RLS; las políticas de la base deciden qué puede hacer. Se puede cambiar en Ajustes. Para subirlo a una cuenta de GitHub:
 
 ```bash
 git remote add origin https://github.com/<usuario>/censo-urbano-arboles.git
@@ -61,21 +95,22 @@ El sitio es estático (sin build): en GitHub Pages se puede publicar directament
 
 - `index.html`, `styles/app.css`: shell de la app (mapa, cámara, reportes, ajustes).
 - `js/config.js`: constantes (`LIMITS`) y configuración de Supabase.
-- `js/gps.js`: evaluación pura de GPS fresco.
-- `js/location.js`, `js/camera.js`, `js/image.js`: cámara, GPS y compresión de imagen.
+- `js/gps.js`: evaluación pura de GPS fresco y origen.
+- `js/location.js`, `js/image.js`: GPS real (`watchPosition`) y compresión de imagen.
+- `js/exif.js`, `js/fallback-location.js`: respaldo aproximado por EXIF, última ubicación conocida y red (IP).
 - `js/db.js`: cola local en IndexedDB.
 - `js/backend.js`: Supabase Auth anónima, Storage y RPC.
-- `js/store.js`: máquina de estados (`pending_gps → queued → uploading → synced|failed`).
+- `js/store.js`: máquina de estados (`queued → uploading → synced|failed`, con `active` local) y congelamiento del fix al disparar.
 - `js/map.js`: MapLibre + puntos GeoJSON.
 - `js/app.js`, `js/icons.js`, `js/util.js`: UI.
-- `js/stats.js`: resumen local de árboles registrados, GPS preciso, aproximados, pendientes y duplicados.
+- `js/stats.js`: resumen local de árboles registrados, GPS válidos, aproximados, pendientes y duplicados.
 - `vendor/`: MapLibre GL JS 5.6.1 y supabase-js 2.121.0 (copias locales, sin CDN en runtime).
-- `supabase/schema.sql`: SQL del backend.
-- `tests/`: pruebas de validación de GPS y estadísticas (`npm test`).
+- `supabase/schema.sql`: SQL del backend y migración idempotente.
+- `tests/`: pruebas de GPS, ubicación, EXIF, estadísticas, cola local y sanitización (`npm test`).
 
 ## Notas
 
-- `capture="environment"` en el input de cámara nativa es una sugerencia: en escritorio abre el selector de archivos normal y la foto solo se acepta si el GPS del dispositivo está fresco en ese instante.
+- La foto se pide directamente a la cámara nativa con `capture="environment"`; en escritorio abre el selector de archivos normal. Si la foto trae EXIF con GPS se usa como respaldo aproximado; si no, se completa con la ubicación del dispositivo o la última conocida.
 - Si el estilo de OpenFreeMap no carga (sin red), el mapa cae a un fondo local y sigue mostrando los reportes guardados.
-- Límite de la cámara del navegador: en algunos WebViews iOS `getUserMedia` no está disponible; en ese caso la app usa la cámara nativa.
+- Si la cámara del navegador no está disponible, no importa: la app siempre usa la cámara nativa del teléfono.
 - FreeMilk inyecta `<freemilk-badge>` en el HTML publicado; `js/remove-badge.js` lo elimina al cargar para que no tape la barra de navegación.

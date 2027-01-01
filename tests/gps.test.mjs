@@ -81,7 +81,18 @@ test('normalizeSupabaseUrl limpia barras finales y rechaza esquemas inválidos',
     normalizeSupabaseUrl('https://abc.supabase.co/'),
     'https://abc.supabase.co'
   );
+  assert.equal(normalizeSupabaseUrl('http://abc.supabase.co'), '');
   assert.equal(normalizeSupabaseUrl('javascript:alert(1)'), '');
   assert.equal(normalizeSupabaseUrl('no es una url'), '');
   assert.equal(normalizeSupabaseUrl(''), '');
+});
+
+test('solo acepta ubicación con origen GPS: rechaza IP y ajuste manual', () => {
+  assert.equal(evaluateFix(fix({ source: 'gps' }), NOW).ok, true);
+  const ip = evaluateFix(fix({ source: 'ip' }), NOW);
+  assert.equal(ip.ok, false);
+  assert.equal(ip.reason, 'source');
+  const manual = evaluateFix(fix({ source: 'manual' }), NOW);
+  assert.equal(manual.ok, false);
+  assert.equal(manual.reason, 'source');
 });
